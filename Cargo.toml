@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "raxedge",
+    "raxedge-common",
+    "raxedge-ebpf",
+]
+default-members = ["raxedge", "raxedge-common"]
+
+[workspace.package]
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[workspace.dependencies]
+aya = { version = "0.16.0", default-features = false }
+aya-build = { version = "0.2.0", default-features = false }
+aya-ebpf = { version = "0.3.0", default-features = false }
+aya-log = { version = "0.4.0", default-features = false }
+aya-log-ebpf = { version = "0.3.0", default-features = false }
+
+anyhow = { version = "1", default-features = false }
+cargo_metadata = { version = "0.23.0", default-features = false }
+env_logger = { version = "0.11.5", default-features = false }
+libc = { version = "0.2.159", default-features = false }
+log = { version = "0.4.22", default-features = false }
+tokio = { version = "1.54.0", default-features = false }
+which = { version = "8.0.0", default-features = false }
+config = { version = "0.15.0" }
+serde = { version = "1.0.228", default-features = false }
+network-types = { version = "0.2.0" }
+oxirush-ngap = { version = "0.8.0" }
+pnet = { version = "0.35.0" }
+
+[profile.release.package.raxedge-ebpf]
+debug = 2
+codegen-units = 1
+strip = false
