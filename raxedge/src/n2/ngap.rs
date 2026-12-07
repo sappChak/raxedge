@@ -8,12 +8,13 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, bail};
+use log::debug;
 use oxirush_ngap::{
     NgapPduKind, extract_ngap_ies,
     ngap::{
         AssociatedQosFlowList, NGAPPDU, PDUSessionResourceSetupRequestTransfer,
-        PDUSessionResourceSetupResponseTransfer, QosFlowSetupRequestList, TransportLayerAddress,
-        UENGAPIDs, UPTransportLayerInformation,
+        PDUSessionResourceSetupResponseTransfer, PathSwitchRequestTransfer, QosFlowAcceptedList,
+        QosFlowSetupRequestList, TransportLayerAddress, UENGAPIDs, UPTransportLayerInformation,
     },
 };
 
@@ -63,6 +64,10 @@ pub enum N2Event {
         amf_ue_ngap_id: u64,
         pdu_session_ids: Vec<u8>,
     },
+    PathSwitchRequest {
+        amf_ue_ngap_id: u64,
+        tunnels: Vec<DlTunnel>,
+    },
     /// UE CONTEXT RELEASE COMMAND: the UE goes idle or deregisters, and every user plane
     /// resource it has in the RAN, downlink tunnels included, goes away.
     UeContextReleased { amf_ue_ngap_id: u64 },
@@ -82,7 +87,8 @@ impl N2Event {
             N2Event::SetupRequest { amf_ue_ngap_id, .. }
             | N2Event::SetupResponse { amf_ue_ngap_id, .. }
             | N2Event::SessionsReleased { amf_ue_ngap_id, .. }
-            | N2Event::UeContextReleased { amf_ue_ngap_id } => *amf_ue_ngap_id,
+            | N2Event::UeContextReleased { amf_ue_ngap_id }
+            | N2Event::PathSwitchRequest { amf_ue_ngap_id, .. } => *amf_ue_ngap_id,
         }
     }
 }
@@ -176,6 +182,19 @@ pub fn parse_ngap(octets: &[u8]) -> anyhow::Result<Option<N2Event>> {
             };
             N2Event::UeContextReleased { amf_ue_ngap_id }
         }
+        NgapPduKind::PathSwitchRequest => {
+            extract_ngap_ies!(pdu, PathSwitchRequest,
+                req amf_ue_ngap_id: u64 = SourceAMF_UE_NGAP_ID(id),
+                opt items: Vec<(u8, Vec<u8>)> = PDUSessionResourceToBeSwitchedDLList(list) =>
+                    list.0.into_iter().map(|item| (item.pdu_session_id.0,
+                                                   item.path_switch_request_transfer.to_vec(),
+                )).collect(),
+            );
+            N2Event::PathSwitchRequest {
+                amf_ue_ngap_id,
+                tunnels: dl_tunnels_path(items.unwrap_or_default())?,
+            }
+        }
         _ => return Ok(None),
     };
 
@@ -221,13 +240,40 @@ fn dl_tunnels(items: Vec<(u8, Vec<u8>)>) -> anyhow::Result<Vec<DlTunnel>> {
                 pdu_session_id,
                 fteid: fteid(&dl.up_transport_layer_information)
                     .with_context(|| format!("PDU session {pdu_session_id}: DL tunnel"))?,
-                qfis: qfis(&dl.associated_qos_flow_list),
+                qfis: qfis_associated(&dl.associated_qos_flow_list),
             })
         })
         .collect()
 }
 
-fn qfis(flows: &AssociatedQosFlowList) -> Vec<u8> {
+fn dl_tunnels_path(items: Vec<(u8, Vec<u8>)>) -> anyhow::Result<Vec<DlTunnel>> {
+    items
+        .into_iter()
+        .map(|(pdu_session_id, octets)| {
+            let transfer: PathSwitchRequestTransfer =
+                oxirush_ngap::decode(&octets).with_context(|| {
+                    format!("PDU session {pdu_session_id}: bad setup response transfer")
+                })?;
+            let dl = &transfer.dl_ngu_up_tnl_information;
+            Ok(DlTunnel {
+                pdu_session_id,
+                fteid: fteid(dl)
+                    .with_context(|| format!("PDU session {pdu_session_id}: DL tunnel"))?,
+                qfis: qfis_accepted(&transfer.qos_flow_accepted_list),
+            })
+        })
+        .collect()
+}
+
+fn qfis_associated(flows: &AssociatedQosFlowList) -> Vec<u8> {
+    flows
+        .0
+        .iter()
+        .map(|flow| flow.qos_flow_identifier.0 as u8)
+        .collect()
+}
+
+fn qfis_accepted(flows: &QosFlowAcceptedList) -> Vec<u8> {
     flows
         .0
         .iter()
@@ -269,14 +315,20 @@ mod tests {
     // PDU SESSION RESOURCE SETUP REQUEST and its RESPONSE.
     const SETUP_REQUEST_TRANSFER: &str = "0000040082000a0c3b9aca00303b9aca00008b000a01f0ac14008200005c7e00860001000088000700010000091c00";
     const SETUP_RESPONSE_TRANSFER: &str = "0003e0ac1400a0000000040001";
+    const PATH_SWITCH_REQUEST_TRANSFER: &str = "001fac1500a1000000020002";
 
     const UPF: Fteid = Fteid {
         ip: Ipv4Addr::new(172, 20, 0, 130),
         teid: 0x5c7e,
     };
-    const GNB: Fteid = Fteid {
+    const SRC_GNB: Fteid = Fteid {
         ip: Ipv4Addr::new(172, 20, 0, 160),
         teid: 4,
+    };
+
+    const TARGET_GNB: Fteid = Fteid {
+        ip: Ipv4Addr::new(172, 21, 0, 161),
+        teid: 2,
     };
 
     fn hex(s: &str) -> Vec<u8> {
@@ -306,7 +358,7 @@ mod tests {
             tunnels,
             vec![DlTunnel {
                 pdu_session_id: 1,
-                fteid: GNB,
+                fteid: SRC_GNB,
                 qfis: vec![1],
             }]
         );
@@ -383,7 +435,7 @@ mod tests {
                 amf_ue_ngap_id: 42,
                 tunnels: vec![DlTunnel {
                     pdu_session_id: 5,
-                    fteid: GNB,
+                    fteid: SRC_GNB,
                     qfis: vec![1],
                 }],
             }
@@ -455,5 +507,33 @@ mod tests {
         .unwrap();
         assert_eq!(parse_ngap(&pdu.encode().unwrap()).unwrap(), None);
         assert!(parse_ngap(&[0xde, 0xad]).is_err());
+    }
+
+    #[test]
+    fn test_path_switch() {
+        let pdu = build_ngap!(
+            PathSwitchRequest,
+            RAN_UE_NGAP_ID(43u32),
+            SourceAMF_UE_NGAP_ID(53u64),
+            PDUSessionResourceToBeSwitchedDLList(vec![PDUSessionResourceToBeSwitchedDLItem {
+                pdu_session_id: PDUSessionID(1),
+                path_switch_request_transfer: hex(PATH_SWITCH_REQUEST_TRANSFER).into(),
+                ie_extensions: None
+            },]),
+        )
+        .unwrap();
+
+        let event = parse_ngap(&pdu.encode().unwrap()).unwrap();
+        assert_eq!(
+            event,
+            Some(N2Event::PathSwitchRequest {
+                amf_ue_ngap_id: 53,
+                tunnels: vec![DlTunnel {
+                    pdu_session_id: 1,
+                    fteid: TARGET_GNB,
+                    qfis: vec![1],
+                }]
+            })
+        );
     }
 }

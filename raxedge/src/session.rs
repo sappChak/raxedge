@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, net::Ipv4Addr};
 
-use log::{info, warn};
+use log::{debug, info, warn};
 use raxedge_common::ue_session::{UeSessionPod, UlKey};
 
 use crate::{
@@ -139,6 +139,7 @@ impl<D: Dataplane> SessionTracker<D> {
                 }
                 self.ues.remove(&ue);
             }
+            N2Event::PathSwitchRequest { amf_ue_ngap_id, .. } => todo!(),
         }
     }
 
