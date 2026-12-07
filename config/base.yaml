@@ -1,0 +1,14 @@
+edge:
+  subnets:
+    - 172.22.0.0/24
+
+interfaces:
+  ran: eth0
+  edge: eth2
+
+xdp:
+  mode: skb
+
+logger:
+  name: raxedge
+  level: debug

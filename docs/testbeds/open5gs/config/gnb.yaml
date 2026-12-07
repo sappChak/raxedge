@@ -1,0 +1,18 @@
+mcc: "999"
+mnc: "70"
+nci: "0x000000010"
+idLength: 32
+tac: 1
+
+linkIp: gnb.open5gs.org   # radio link simulation (UE <-> gNB)
+ngapIp: gnb.open5gs.org   # N2
+gtpIp: gnb.open5gs.org    # N3
+
+amfConfigs:
+  - address: 172.20.0.120   # AMF_IPV4_ADDRESS: the gNB is in the RAN network and cannot resolve core names
+    port: 38412
+
+slices:
+  - sst: 1
+
+ignoreStreamIds: true

@@ -1,0 +1,5 @@
+# Testbed (docs/testbeds/open5gs): raxedge has one address in each network, and
+# Docker does not guarantee interface names, so the interfaces are given by address.
+interfaces:
+  ran: 172.21.0.2
+  edge: 172.22.0.2

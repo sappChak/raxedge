@@ -1,0 +1,4 @@
+# Integration tests: interfaces created in a throwaway network namespace.
+interfaces:
+  ran: ran0
+  edge: edge0
