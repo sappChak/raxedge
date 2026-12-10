@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, net::Ipv4Addr};
 
-use log::{debug, info, warn};
+use log::{info, warn};
 use raxedge_common::ue_session::{UeSessionPod, UlKey};
 
 use crate::{
@@ -139,7 +139,36 @@ impl<D: Dataplane> SessionTracker<D> {
                 }
                 self.ues.remove(&ue);
             }
-            N2Event::PathSwitchRequest { amf_ue_ngap_id, .. } => todo!(),
+            N2Event::PathSwitchRequest { tunnels, .. } => {
+                for tunnel in tunnels {
+                    let Some(session) = self
+                        .ues
+                        .get_mut(&ue)
+                        .and_then(|session| session.get_mut(&tunnel.pdu_session_id))
+                    else {
+                        continue;
+                    };
+                    session.dl = Some(tunnel.fteid);
+                    if let Some(&qfi) = tunnel.qfis.first() {
+                        session.qfi = Some(qfi);
+                    }
+                    self.install(&ue, tunnel.pdu_session_id);
+                }
+            }
+            N2Event::PathSwitchRequestAcknowledge { tunnels, .. } => {
+                for tunnel in tunnels {
+                    let Some(session) = self
+                        .ues
+                        .get_mut(&ue)
+                        .and_then(|session| session.get_mut(&tunnel.pdu_session_id))
+                    else {
+                        continue;
+                    };
+                    // update with new UPF's F-TEID
+                    session.ul = Some(tunnel.fteid);
+                    self.install(&ue, tunnel.pdu_session_id);
+                }
+            }
         }
     }
 

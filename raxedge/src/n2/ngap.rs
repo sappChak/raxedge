@@ -8,13 +8,13 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, bail};
-use log::debug;
 use oxirush_ngap::{
     NgapPduKind, extract_ngap_ies,
     ngap::{
         AssociatedQosFlowList, NGAPPDU, PDUSessionResourceSetupRequestTransfer,
-        PDUSessionResourceSetupResponseTransfer, PathSwitchRequestTransfer, QosFlowAcceptedList,
-        QosFlowSetupRequestList, TransportLayerAddress, UENGAPIDs, UPTransportLayerInformation,
+        PDUSessionResourceSetupResponseTransfer, PathSwitchRequestAcknowledgeTransfer,
+        PathSwitchRequestTransfer, QosFlowAcceptedList, QosFlowSetupRequestList,
+        TransportLayerAddress, UENGAPIDs, UPTransportLayerInformation,
     },
 };
 
@@ -64,9 +64,15 @@ pub enum N2Event {
         amf_ue_ngap_id: u64,
         pdu_session_ids: Vec<u8>,
     },
+    /// PATH SWITCH REQUEST.
     PathSwitchRequest {
         amf_ue_ngap_id: u64,
         tunnels: Vec<DlTunnel>,
+    },
+    /// PATH SWITCH REQUEST ACKNOWLEDGE.
+    PathSwitchRequestAcknowledge {
+        amf_ue_ngap_id: u64,
+        tunnels: Vec<UlTunnel>,
     },
     /// UE CONTEXT RELEASE COMMAND: the UE goes idle or deregisters, and every user plane
     /// resource it has in the RAN, downlink tunnels included, goes away.
@@ -78,7 +84,9 @@ impl N2Event {
     pub fn from_amf(&self) -> bool {
         matches!(
             self,
-            N2Event::SetupRequest { .. } | N2Event::UeContextReleased { .. }
+            N2Event::SetupRequest { .. }
+                | N2Event::UeContextReleased { .. }
+                | N2Event::PathSwitchRequestAcknowledge { .. }
         )
     }
 
@@ -88,7 +96,8 @@ impl N2Event {
             | N2Event::SetupResponse { amf_ue_ngap_id, .. }
             | N2Event::SessionsReleased { amf_ue_ngap_id, .. }
             | N2Event::UeContextReleased { amf_ue_ngap_id }
-            | N2Event::PathSwitchRequest { amf_ue_ngap_id, .. } => *amf_ue_ngap_id,
+            | N2Event::PathSwitchRequest { amf_ue_ngap_id, .. }
+            | N2Event::PathSwitchRequestAcknowledge { amf_ue_ngap_id, .. } => *amf_ue_ngap_id,
         }
     }
 }
@@ -195,6 +204,19 @@ pub fn parse_ngap(octets: &[u8]) -> anyhow::Result<Option<N2Event>> {
                 tunnels: dl_tunnels_path(items.unwrap_or_default())?,
             }
         }
+        NgapPduKind::PathSwitchRequestAcknowledge => {
+            extract_ngap_ies!(pdu, PathSwitchRequestAcknowledge,
+                req amf_ue_ngap_id: u64 = AMF_UE_NGAP_ID(id),
+                opt items: Vec<(u8, Vec<u8>)> = PDUSessionResourceSwitchedList(list) =>
+                    list.0.into_iter().map(|item| (item.pdu_session_id.0,
+                                                   item.path_switch_request_acknowledge_transfer.to_vec(),
+                )).collect(),
+            );
+            N2Event::PathSwitchRequestAcknowledge {
+                amf_ue_ngap_id,
+                tunnels: ul_tunnels_path_ack(items.unwrap_or_default())?,
+            }
+        }
         _ => return Ok(None),
     };
 
@@ -265,6 +287,35 @@ fn dl_tunnels_path(items: Vec<(u8, Vec<u8>)>) -> anyhow::Result<Vec<DlTunnel>> {
         .collect()
 }
 
+fn ul_tunnels_path_ack(items: Vec<(u8, Vec<u8>)>) -> anyhow::Result<Vec<UlTunnel>> {
+    fn ul_tunnel_path_ack(pdu_session_id: u8, octets: &[u8]) -> anyhow::Result<Option<UlTunnel>> {
+        let transfer: PathSwitchRequestAcknowledgeTransfer = oxirush_ngap::decode(octets)
+            .with_context(|| {
+                format!("PDU session {pdu_session_id}: bad path switch request ack transfer")
+            })?;
+
+        let Some(up_tnl) = transfer.ul_ngu_up_tnl_information.as_ref() else {
+            return Ok(None); // IE absent → skip this session
+        };
+
+        let fteid =
+            fteid(up_tnl).with_context(|| format!("PDU session {pdu_session_id}: UL tunnel"))?;
+
+        Ok(Some(UlTunnel {
+            pdu_session_id,
+            fteid,
+            qfis: Vec::new(),
+        }))
+    }
+
+    items
+        .into_iter()
+        .filter_map(|(pdu_session_id, octets)| {
+            ul_tunnel_path_ack(pdu_session_id, &octets).transpose()
+        })
+        .collect()
+}
+
 fn qfis_associated(flows: &AssociatedQosFlowList) -> Vec<u8> {
     flows
         .0
@@ -316,6 +367,7 @@ mod tests {
     const SETUP_REQUEST_TRANSFER: &str = "0000040082000a0c3b9aca00303b9aca00008b000a01f0ac14008200005c7e00860001000088000700010000091c00";
     const SETUP_RESPONSE_TRANSFER: &str = "0003e0ac1400a0000000040001";
     const PATH_SWITCH_REQUEST_TRANSFER: &str = "001fac1500a1000000020002";
+    const PATH_SWITCH_REQUEST_ACK_TRANSFER: &str = "00";
 
     const UPF: Fteid = Fteid {
         ip: Ipv4Addr::new(172, 20, 0, 130),
@@ -533,6 +585,31 @@ mod tests {
                     fteid: TARGET_GNB,
                     qfis: vec![1],
                 }]
+            })
+        );
+    }
+
+    #[test]
+    fn path_switch_request_ack() {
+        let pdu = build_ngap!(
+            PathSwitchRequestAcknowledge,
+            AMF_UE_NGAP_ID(53u64),
+            RAN_UE_NGAP_ID(43u32),
+            PDUSessionResourceSwitchedList(vec![PDUSessionResourceSwitchedItem {
+                pdu_session_id: PDUSessionID(1),
+                path_switch_request_acknowledge_transfer: hex(PATH_SWITCH_REQUEST_ACK_TRANSFER)
+                    .into(),
+                ie_extensions: None
+            },]),
+        )
+        .unwrap();
+
+        let event = parse_ngap(&pdu.encode().unwrap()).unwrap();
+        assert_eq!(
+            event,
+            Some(N2Event::PathSwitchRequestAcknowledge {
+                amf_ue_ngap_id: 53,
+                tunnels: vec![]
             })
         );
     }

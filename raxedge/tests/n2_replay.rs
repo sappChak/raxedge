@@ -1,5 +1,5 @@
 //! Replays N2 captured on the testbed through the whole control path: Ethernet frames ->
-//! SCTP -> NGAP -> session tracker -> dataplane. 
+//! SCTP -> NGAP -> session tracker -> dataplane.
 
 use std::{cell::RefCell, collections::HashMap, net::Ipv4Addr};
 
@@ -10,12 +10,16 @@ use raxedge::{
 };
 use raxedge_common::ue_session::{UeSessionPod, UlKey};
 
-/// Open5GS AMF and PacketRusher: registration, then one PDU session.
-const CAPTURE: &[u8] = include_bytes!("fixtures/pdu-session-setup.pcap");
+/// Open5GS AMF and PacketRusher: registration, then one PDU session
+const CAPTURE_BEFORE_XN: &[u8] = include_bytes!("fixtures/pdu-session-setup-before.pcap");
+/// Open5GS AMF and PacketRusher: a path switch
+const CAPTURE_AFTER_XN: &[u8] = include_bytes!("fixtures/pdu-session-setup-after.pcap");
 
 const AMF_IP: Ipv4Addr = Ipv4Addr::new(172, 20, 0, 120);
+const AMF_NGAP_UE_ID: u64 = 2;
 const UPF_IP: Ipv4Addr = Ipv4Addr::new(172, 20, 0, 130);
-const GNB_IP: Ipv4Addr = Ipv4Addr::new(172, 20, 0, 160);
+const SRC_GNB_IP: Ipv4Addr = Ipv4Addr::new(172, 21, 0, 160);
+const TARGET_GNB_IP: Ipv4Addr = Ipv4Addr::new(172, 21, 0, 161);
 
 /// The frames of a classic little-endian pcap file.
 fn pcap_frames(pcap: &[u8]) -> Vec<&[u8]> {
@@ -53,7 +57,7 @@ impl Dataplane for MockDataplane {
 
 #[test]
 fn test_every_ngap_message_decodes() {
-    let messages: Vec<_> = pcap_frames(CAPTURE)
+    let messages: Vec<_> = pcap_frames(CAPTURE_BEFORE_XN)
         .into_iter()
         .flat_map(parse_frame)
         .collect();
@@ -63,28 +67,69 @@ fn test_every_ngap_message_decodes() {
     for message in &messages {
         parse_ngap(&message.ngap).unwrap();
     }
+
+    let messages: Vec<_> = pcap_frames(CAPTURE_AFTER_XN)
+        .into_iter()
+        .flat_map(parse_frame)
+        .collect();
+
+    // 2 frames carry NGAP (Path Switch and Path Switch Ack)
+    assert_eq!(messages.len(), 2);
+    for message in &messages {
+        parse_ngap(&message.ngap).unwrap();
+    }
 }
 
 #[test]
 fn test_pdu_session_from_capture() {
+    let _ = env_logger::builder().is_test(true).try_init();
     let mut tracker = SessionTracker::new(MockDataplane::default());
-    for frame in pcap_frames(CAPTURE) {
+    for frame in pcap_frames(CAPTURE_BEFORE_XN) {
         for message in parse_frame(frame) {
             tracker.handle_message(&message);
         }
     }
 
-    let key = UlKey::new(UPF_IP.to_bits(), 0x5c7e);
+    let key = UlKey::new(UPF_IP.to_bits(), 0x5408);
     let sessions = tracker.dataplane().sessions.borrow();
     assert_eq!(sessions.len(), 1);
     assert_eq!(
         sessions[&key],
-        UeSessionPod::new(GNB_IP.to_bits(), UPF_IP.to_bits(), 4, 1)
+        UeSessionPod::new(SRC_GNB_IP.to_bits(), UPF_IP.to_bits(), 2, 1)
     );
 
     let ue = UeKey {
         amf_ip: AMF_IP,
-        amf_ue_ngap_id: 6,
+        amf_ue_ngap_id: AMF_NGAP_UE_ID,
+    };
+    assert_eq!(tracker.session(&ue, 1).unwrap().installed, Some(key));
+}
+
+#[test]
+fn test_pdu_session_after_pathswitch_from_capture() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let mut tracker = SessionTracker::new(MockDataplane::default());
+    let mut frames = pcap_frames(CAPTURE_BEFORE_XN);
+    frames.extend(pcap_frames(CAPTURE_AFTER_XN));
+
+    for frame in frames {
+        for message in parse_frame(frame) {
+            tracker.handle_message(&message);
+        }
+    }
+
+    let key = UlKey::new(UPF_IP.to_bits(), 0x5408);
+    let sessions = tracker.dataplane().sessions.borrow();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[&key],
+        UeSessionPod::new(TARGET_GNB_IP.to_bits(), UPF_IP.to_bits(), 2, 1)
+    );
+
+    let ue = UeKey {
+        amf_ip: AMF_IP,
+        amf_ue_ngap_id: AMF_NGAP_UE_ID,
     };
     assert_eq!(tracker.session(&ue, 1).unwrap().installed, Some(key));
 }
