@@ -67,11 +67,13 @@ pub enum N2Event {
     /// PATH SWITCH REQUEST.
     PathSwitchRequest {
         amf_ue_ngap_id: u64,
+        ran_ue_ngap_id: u32,
         tunnels: Vec<DlTunnel>,
     },
     /// PATH SWITCH REQUEST ACKNOWLEDGE.
     PathSwitchRequestAcknowledge {
         amf_ue_ngap_id: u64,
+        ran_ue_ngap_id: u32,
         tunnels: Vec<UlTunnel>,
     },
     /// UE CONTEXT RELEASE COMMAND: the UE goes idle or deregisters, and every user plane
@@ -95,9 +97,17 @@ impl N2Event {
             N2Event::SetupRequest { amf_ue_ngap_id, .. }
             | N2Event::SetupResponse { amf_ue_ngap_id, .. }
             | N2Event::SessionsReleased { amf_ue_ngap_id, .. }
-            | N2Event::UeContextReleased { amf_ue_ngap_id }
+            | N2Event::UeContextReleased { amf_ue_ngap_id, .. }
             | N2Event::PathSwitchRequest { amf_ue_ngap_id, .. }
             | N2Event::PathSwitchRequestAcknowledge { amf_ue_ngap_id, .. } => *amf_ue_ngap_id,
+        }
+    }
+
+    pub fn ran_ue_ngap_id(&self) -> Option<u32> {
+        match self {
+            N2Event::PathSwitchRequest { ran_ue_ngap_id, .. }
+            | N2Event::PathSwitchRequestAcknowledge { ran_ue_ngap_id, .. } => Some(*ran_ue_ngap_id),
+            _ => None,
         }
     }
 }
@@ -194,6 +204,7 @@ pub fn parse_ngap(octets: &[u8]) -> anyhow::Result<Option<N2Event>> {
         NgapPduKind::PathSwitchRequest => {
             extract_ngap_ies!(pdu, PathSwitchRequest,
                 req amf_ue_ngap_id: u64 = SourceAMF_UE_NGAP_ID(id),
+                req ran_ue_ngap_id: u32 = RAN_UE_NGAP_ID(id),
                 opt items: Vec<(u8, Vec<u8>)> = PDUSessionResourceToBeSwitchedDLList(list) =>
                     list.0.into_iter().map(|item| (item.pdu_session_id.0,
                                                    item.path_switch_request_transfer.to_vec(),
@@ -201,12 +212,14 @@ pub fn parse_ngap(octets: &[u8]) -> anyhow::Result<Option<N2Event>> {
             );
             N2Event::PathSwitchRequest {
                 amf_ue_ngap_id,
+                ran_ue_ngap_id,
                 tunnels: dl_tunnels_path(items.unwrap_or_default())?,
             }
         }
         NgapPduKind::PathSwitchRequestAcknowledge => {
             extract_ngap_ies!(pdu, PathSwitchRequestAcknowledge,
                 req amf_ue_ngap_id: u64 = AMF_UE_NGAP_ID(id),
+                req ran_ue_ngap_id: u32 = RAN_UE_NGAP_ID(id),
                 opt items: Vec<(u8, Vec<u8>)> = PDUSessionResourceSwitchedList(list) =>
                     list.0.into_iter().map(|item| (item.pdu_session_id.0,
                                                    item.path_switch_request_acknowledge_transfer.to_vec(),
@@ -214,6 +227,7 @@ pub fn parse_ngap(octets: &[u8]) -> anyhow::Result<Option<N2Event>> {
             );
             N2Event::PathSwitchRequestAcknowledge {
                 amf_ue_ngap_id,
+                ran_ue_ngap_id,
                 tunnels: ul_tunnels_path_ack(items.unwrap_or_default())?,
             }
         }
@@ -274,7 +288,7 @@ fn dl_tunnels_path(items: Vec<(u8, Vec<u8>)>) -> anyhow::Result<Vec<DlTunnel>> {
         .map(|(pdu_session_id, octets)| {
             let transfer: PathSwitchRequestTransfer =
                 oxirush_ngap::decode(&octets).with_context(|| {
-                    format!("PDU session {pdu_session_id}: bad setup response transfer")
+                    format!("PDU session {pdu_session_id}: bad path switch request transfer")
                 })?;
             let dl = &transfer.dl_ngu_up_tnl_information;
             Ok(DlTunnel {
@@ -580,6 +594,7 @@ mod tests {
             event,
             Some(N2Event::PathSwitchRequest {
                 amf_ue_ngap_id: 53,
+                ran_ue_ngap_id: 43,
                 tunnels: vec![DlTunnel {
                     pdu_session_id: 1,
                     fteid: TARGET_GNB,
@@ -609,6 +624,7 @@ mod tests {
             event,
             Some(N2Event::PathSwitchRequestAcknowledge {
                 amf_ue_ngap_id: 53,
+                ran_ue_ngap_id: 43,
                 tunnels: vec![]
             })
         );

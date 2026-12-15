@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::HashMap, net::Ipv4Addr};
 use raxedge::{
     dataplane::Dataplane,
     n2::{capture::parse_frame, ngap::parse_ngap},
-    session::{SessionTracker, UeKey},
+    session::{SessionTracker, UeAmfKey},
 };
 use raxedge_common::ue_session::{UeSessionPod, UlKey};
 
@@ -98,7 +98,7 @@ fn test_pdu_session_from_capture() {
         UeSessionPod::new(SRC_GNB_IP.to_bits(), UPF_IP.to_bits(), 2, 1)
     );
 
-    let ue = UeKey {
+    let ue = UeAmfKey {
         amf_ip: AMF_IP,
         amf_ue_ngap_id: AMF_NGAP_UE_ID,
     };
@@ -127,7 +127,7 @@ fn test_pdu_session_after_pathswitch_from_capture() {
         UeSessionPod::new(TARGET_GNB_IP.to_bits(), UPF_IP.to_bits(), 2, 1)
     );
 
-    let ue = UeKey {
+    let ue = UeAmfKey {
         amf_ip: AMF_IP,
         amf_ue_ngap_id: AMF_NGAP_UE_ID,
     };
