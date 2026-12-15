@@ -55,6 +55,7 @@ impl<D: Dataplane> SessionTracker<D> {
         &self.dataplane
     }
 
+    #[cfg(test)]
     pub fn ran_ues(&self) -> &HashMap<UeRanKey, UeAmfKey> {
         &self.ran_ues
     }
@@ -85,7 +86,6 @@ impl<D: Dataplane> SessionTracker<D> {
     }
 
     pub fn handle_event(&mut self, ran_ip: Ipv4Addr, amf_ip: Ipv4Addr, event: N2Event) {
-        // TODO: what if Path Switch Ack sends a different amf_ue_ngap_id?
         let ue_amf = UeAmfKey {
             amf_ip,
             amf_ue_ngap_id: event.amf_ue_ngap_id(),
@@ -161,6 +161,7 @@ impl<D: Dataplane> SessionTracker<D> {
                     ran_ip,
                     ran_ue_ngap_id,
                 };
+                self.ran_ues.insert(ue_ran, ue_amf); // ue_amf is source AMF that may change
                 for tunnel in tunnels {
                     let Some(session) = self
                         .ues
@@ -173,7 +174,6 @@ impl<D: Dataplane> SessionTracker<D> {
                     if let Some(&qfi) = tunnel.qfis.first() {
                         session.qfi = Some(qfi);
                     }
-                    self.ran_ues.insert(ue_ran, ue_amf); // ue_amf is source AMF that may change
                     self.install(&ue_amf, tunnel.pdu_session_id);
                 }
             }
@@ -276,8 +276,6 @@ impl<D: Dataplane> SessionTracker<D> {
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, collections::HashMap};
-
-    use oxirush_ngap::NgapPduKind::PathSwitchRequestAcknowledge;
 
     use super::*;
     use crate::n2::ngap::{DlTunnel, UlTunnel};
@@ -489,7 +487,7 @@ mod tests {
         tracker.handle_event(GNB, AMF, request(5));
         tracker.handle_event(GNB, AMF, response(GNB, 4));
 
-        tracker.handle_event(GNB2, AMF, pathswitch_request(GNB, 8));
+        tracker.handle_event(GNB2, AMF, pathswitch_request(GNB2, 8));
         tracker.handle_event(GNB2, AMF, pathswitch_ack());
 
         assert!(tracker.ran_ues().is_empty());
@@ -526,7 +524,7 @@ mod tests {
         tracker.handle_event(GNB, AMF, request(5));
         tracker.handle_event(GNB, AMF, response(GNB, 4));
 
-        tracker.handle_event(GNB2, AMF, pathswitch_request(GNB, 8));
+        tracker.handle_event(GNB2, AMF, pathswitch_request(GNB2, 8));
         let pathswitch_ack = N2Event::PathSwitchRequestAcknowledge {
             amf_ue_ngap_id: 7, // a different one
             ran_ue_ngap_id: 4,
