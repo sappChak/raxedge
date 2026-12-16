@@ -114,15 +114,14 @@ pub fn decapsulate_gtpu(ctx: &XdpContext, inner_offset: usize) -> Result<AdjustR
         return Err(());
     }
 
-    let oeth: *const EthHdr = ptr_at(ctx, 0)?;
-    // black_box: the compiler would otherwise drop the bounds check of `oeth` as implied by
-    // this one, which the verifier cannot follow for a variable offset
-    let neth: *mut EthHdr = ptr_at_mut(ctx, core::hint::black_box(encap_size))?;
-    // encap_size >= 36 > EthHdr::LEN, so the two headers never overlap
-    unsafe { core::ptr::copy_nonoverlapping(oeth, neth, 1) };
-
     if unsafe { bpf_xdp_adjust_head(ctx.ctx, encap_size as i32) } != 0 {
         return Err(());
+    }
+
+    let neth: *mut EthHdr = ptr_at_mut(ctx, 0)?;
+    unsafe {
+        // no point in copying the old eth header, fib lookup will overwrite it anyways
+        core::ptr::write_bytes(neth as *mut EthHdr, 0, 1);
     }
 
     // The outer header was IPv4 and only IPv4 inner packets are offloaded, so the
