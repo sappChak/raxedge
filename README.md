@@ -21,6 +21,8 @@ control plane. It learns them by watching N2 (NGAP between the gNB and the AMF):
 | PDU Session Resource Setup Response, Initial Context Setup Response | DL F-TEID (gNB address + TEID), QFI |
 | PDU Session Resource Release Response | PDU sessions released |
 | UE Context Release Command | the UE goes idle or deregisters: all its sessions |
+| Path Switch Request | DL F-TEID (gNB address + TEID) |
+| Path Switch Acknowledge | Optional UL F-TEID (UPF address + TEID) |
 
 The UE address travels in NAS, which is normally ciphered, so it cannot be read from N2.
 The dataplane learns it from the inner source address of the first uplink packet of a
@@ -81,13 +83,14 @@ Docker Compose with raxedge between the RAN and the core.
 
 - IPv4 only, for N3 and for UE traffic.
 - One QFI per PDU session: the first QoS flow of the downlink tunnel.
-- No handover yet: an Xn or N2 handover moves the DL tunnel, and raxedge keeps sending
+- No N2 handover yet: an N2 handover moves the DL tunnel, and raxedge keeps sending
   the offloaded downlink to the old gNB until the next setup.
 - No NAT: UE addresses must be routable in the edge network.
 - Offloaded traffic bypasses the UPF, so it is not counted or policed by it.
 - State is in memory: after a restart, raxedge only offloads sessions set up afterwards.
 - The N2 capture copies every frame of the RAN interface to userspace (no socket filter
   yet), and NGAP messages fragmented by SCTP or IP are skipped.
+- No MAC address update for a neighbor that changed its address.
 
 ## License
 
