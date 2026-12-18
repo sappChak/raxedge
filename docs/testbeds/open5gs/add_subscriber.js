@@ -1,5 +1,5 @@
 // Runs once, when the MongoDB volume is first created.
-// Must match config/ue.yaml (UERANSIM) and config/packetrusher.yml (PacketRusher).
+// Must match config/packetrusher.yml.
 db = db.getSiblingDB("open5gs");
 
 const K = "465B5CE8B199B49FAA5F0A2EE238A6BC";
@@ -50,7 +50,4 @@ function subscriber(imsi) {
     };
 }
 
-db.subscribers.insertMany([
-    subscriber("999700000000001"), // UERANSIM UE
-    subscriber("999700000000002"), // PacketRusher UE
-]);
+db.subscribers.insertOne(subscriber("999700000000002")); // PacketRusher UE

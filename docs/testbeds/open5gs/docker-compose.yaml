@@ -193,51 +193,28 @@ services:
         aliases:
           - amf.${DOMAIN}
 
-  # upf:
-  #   profiles: [eupf]
-  #   image: ${EUPF_IMAGE}
-  #   container_name: upf
-  #   privileged: true
-  #   ulimits:
-  #     memlock: -1
-  #   environment:
-  #     GIN_MODE: release
-  #   volumes:
-  #     - /sys/fs/bpf:/sys/fs/bpf
-  #     - ./config/eupf.yaml:/config.yml:ro
-  #   sysctls:
-  #     - net.ipv4.conf.all.forwarding=1
-  #   ports:
-  #     - ${UPF_API_PORT}:8081
-  #     - ${UPF_METRICS_PORT}:9090
-  #   restart: unless-stopped
-  #   networks:
-  #     core:
-  #       ipv4_address: ${UPF_IPV4_ADDRESS}
-  #       mac_address: 02:42:ac:14:00:82   # fixed: see the networks section
-  #       aliases:
-  #         - upf.${DOMAIN}
-
   upf:
-    image: ${RAXUPF_IMAGE}
+    image: ${EUPF_IMAGE}
     container_name: upf
     # The gNBs are in the RAN network, behind raxedge
-    entrypoint: ["sh", "-c", "ip route replace ${RAN_SUBNET} via ${RAXEDGE_CORE_IPV4_ADDRESS} && exec /usr/local/bin/entrypoint.sh"]
+    entrypoint: ["sh", "-c", "ip route replace ${RAN_SUBNET} via ${RAXEDGE_CORE_IPV4_ADDRESS} && exec sh /app/bin/entrypoint.sh"]
     privileged: true
     ulimits:
       memlock: -1
     environment:
-      RUST_LOG: debug
+      GIN_MODE: release
     volumes:
       - /sys/fs/bpf:/sys/fs/bpf
-      - ./config/raxupf.yaml:/config/local.yaml:ro
+      - ./config/eupf.yaml:/config.yml:ro
     sysctls:
       - net.ipv4.conf.all.forwarding=1
+    ports:
+      - ${UPF_API_PORT}:8081
+      - ${UPF_METRICS_PORT}:9090
     restart: unless-stopped
     networks:
       core:
         ipv4_address: ${UPF_IPV4_ADDRESS}
-        mac_address: 02:42:ac:14:00:82   # fixed: see the networks section
         aliases:
           - upf.${DOMAIN}
 
@@ -259,20 +236,18 @@ services:
       - /sys/fs/bpf:/sys/fs/bpf
     sysctls:
       - net.ipv4.ip_forward=1
-      # Offloaded downlink leaves with the UPF address as its source
+      # Offloaded uplink that XDP leaves to the kernel (no neighbour entry yet) arrives
+      # on the RAN leg from a UE address routed via the core leg: strict rp_filter drops it.
       - net.ipv4.conf.all.rp_filter=0
       - net.ipv4.conf.default.rp_filter=0
     restart: unless-stopped
     networks:
       ran:
         ipv4_address: ${RAXEDGE_RAN_IPV4_ADDRESS}
-        mac_address: 02:42:ac:15:00:02   # fixed: see the networks section
       core:
         ipv4_address: ${RAXEDGE_CORE_IPV4_ADDRESS}
-        mac_address: 02:42:ac:14:00:02
       edge:
         ipv4_address: ${RAXEDGE_EDGE_IPV4_ADDRESS}
-        mac_address: 02:42:ac:16:00:02
 
   # Edge server: the destination of offloaded traffic. Routes the UE pool back through
   # raxedge, and runs an iperf3 server.
@@ -288,47 +263,11 @@ services:
     networks:
       edge:
         ipv4_address: ${EDGE_SERVER_IPV4_ADDRESS}
-        mac_address: 02:42:ac:16:00:0a   # fixed: see the networks section
 
-  gnb:
-    profiles: [ueransim]
-    image: ${UERANSIM_IMAGE}
-    container_name: gnb
-    # The core is behind raxedge
-    command: >-
-      sh -c "ip route replace ${CORE_SUBNET} via ${RAXEDGE_RAN_IPV4_ADDRESS}
-      && exec ./nr-gnb -c ./config/gnb.yaml"
-    volumes:
-      - ./config/gnb.yaml:/ueransim/config/gnb.yaml:ro
-    cap_add: [NET_ADMIN]
-    depends_on: [amf, upf, raxedge]
-    networks:
-      ran:
-        ipv4_address: ${GNB_IPV4_ADDRESS}
-        mac_address: 02:42:ac:15:00:8c   # fixed: see the networks section
-        aliases:
-          - gnb.${DOMAIN}
-
-  ue:
-    profiles: [ueransim]
-    image: ${UERANSIM_IMAGE}
-    container_name: ue
-    command: ./nr-ue -c ./config/ue.yaml
-    volumes:
-      - ./config/ue.yaml:/ueransim/config/ue.yaml:ro
-    cap_add: [NET_ADMIN]
-    devices:
-      - /dev/net/tun
-    depends_on: [gnb]
-    networks:
-      ran:
-        ipv4_address: ${UE_IPV4_ADDRESS}
-
-  # Alternative RAN: gNBs + UE in one process, with an eBPF GTP-U tunnel that
-  # sustains iperf3 load. One UE on gNB 000002 (.160), plus gNB 000003 (.161) as
-  # a handover target. The control socket triggers procedures (see the README).
+  # RAN: gNBs + UE in one process, with an eBPF GTP-U tunnel. One UE on gNB 000002 (.160),
+  # plus gNB 000003 (.161) as a handover target. The control socket triggers procedures
+  # (see the README).
   packetrusher:
-    profiles: [packetrusher]
     build: ./packetrusher
     image: raxupf-packetrusher:v2.0.0
     container_name: packetrusher
@@ -343,9 +282,6 @@ services:
       --control-socket /run/packetrusher.sock
     environment:
       EXTRA_GNB_ADDRESSES: ${PACKETRUSHER_GNB2_IPV4_ADDRESS}/24
-      # Primes raxedge's ARP entries for both gNBs (see packetrusher/entrypoint.sh):
-      # raxedge sends the offloaded downlink to them from XDP.
-      ARP_PRIME_TARGET: ${RAXEDGE_RAN_IPV4_ADDRESS}
     privileged: true            # loads the eBPF tunnel programs, creates the VRF
     ulimits:
       memlock: -1
@@ -356,9 +292,7 @@ services:
     networks:
       ran:
         ipv4_address: ${PACKETRUSHER_IPV4_ADDRESS}
-        mac_address: 02:42:ac:15:00:a0   # fixed: see the networks section
 
-  # Data network host (N6 peer). Routes the UE pool back through the UPF.
   dn:
     build: ./dn
     image: raxupf-dn:latest
@@ -371,12 +305,7 @@ services:
     networks:
       core:
         ipv4_address: ${DN_IPV4_ADDRESS}
-        mac_address: 02:42:ac:14:00:9b   # fixed: see the networks section
 
-# The UPF and its peers (gNBs, DN) have fixed MAC addresses. An XDP UPF forwards
-# with the neighbour entries of its kernel, which XDP traffic never refreshes.
-# With Docker's random MACs, a restarted peer would leave the UPF sending to its
-# old MAC.
 networks:
   core:
     driver: bridge
@@ -386,8 +315,6 @@ networks:
       config:
         - subnet: ${CORE_SUBNET}
           gateway: ${CORE_GATEWAY}
-          # Dynamic addresses (e.g. `docker run --net`) come from here, away from
-          # the static ones, including PacketRusher's extra gNB address.
           ip_range: ${CORE_DYNAMIC_RANGE}
   ran:
     driver: bridge

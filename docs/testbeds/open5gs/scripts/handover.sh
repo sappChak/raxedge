@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Captures a PacketRusher UE that registers, runs iperf3 through the UPF, hands
-# over to the other gNB mid-transfer, keeps sending, and deregisters.
+# Captures a PacketRusher UE that registers, runs iperf3 (to the edge server,
+# offloaded by raxedge, or to the DN through the UPF), hands over to the other
+# gNB mid-transfer, keeps sending, and deregisters.
 #
 # Usage: scripts/handover.sh [xn|ng]
 #   Env: DURATION (s, default 20), HANDOVER_AT (s, default 10),
 #        BITRATE (iperf3 -b, default 2M), REVERSE=1 (downlink iperf3),
-#        PROTOCOL (UDP/TCP, default tcp), OUT (output directory, default captures/)
+#        PROTOCOL (UDP/TCP, default tcp), DEST (edge or dn, default edge),
+#        OUT (output directory, default captures/)
 #
-# Needs the stack running with the packetrusher profile. Writes
-# <OUT>/handover-<type>-<timestamp>.pcap with N2 (NGAP), N3 (GTP-U) and N4 (PFCP),
-# and the iperf3 log next to it.
+# Needs the stack running. Writes
+# <OUT>/handover-<type>-<timestamp>.pcap with N2 (NGAP), N3 (GTP-U), N4 (PFCP) and
+# the edge server's side of the traffic, and the iperf3 log next to it.
 set -euo pipefail
 
 TYPE=${1:-xn}
@@ -18,10 +20,16 @@ HANDOVER_AT=${HANDOVER_AT:-10}
 BITRATE=${BITRATE:-2M}
 REVERSE=${REVERSE:-0}
 PROTOCOL=${PROTOCOL:-tcp}
+DEST=${DEST:-edge}
 PROJECT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${OUT:-$PROJECT_DIR/captures}
 
-DN_ADDR=$(grep -E '^DN_IPV4_ADDRESS=' "$PROJECT_DIR/.env" | cut -d= -f2)
+env_value() { grep -E "^$1=" "$PROJECT_DIR/.env" | cut -d= -f2; }
+case "$DEST" in
+  edge) DEST_ADDR=$(env_value EDGE_SERVER_IPV4_ADDRESS) ;;
+  dn) DEST_ADDR=$(env_value DN_IPV4_ADDRESS) ;;
+  *) echo "DEST must be edge or dn" >&2; exit 2 ;;
+esac
 CAPTURE_IMAGE=raxupf-dn:latest
 VRF=vrf0000000002
 UE_DEV=val0000000002
@@ -61,7 +69,7 @@ capture() { # <name> <netns container> <filter> <file>
 
 # --- preconditions ---------------------------------------------------------
 docker exec packetrusher test -S /run/packetrusher.sock 2>/dev/null || {
-  echo "packetrusher is not running: COMPOSE_PROFILES=packetrusher docker compose up -d" >&2
+  echo "packetrusher is not running: docker compose up -d" >&2
   exit 1
 }
 mkdir -p "$OUT"
@@ -72,10 +80,11 @@ log "Deregistering the UE, so the capture starts from a clean state"
 control --ue 1 --action deregister >/dev/null || true
 
 # --- capture ---------------------------------------------------------------
-# N2 + N3 from the RAN side (the UPF's XDP hides N3 from captures in its own
-# namespace), N4 from the SMF.
+# N2 + N3 from the RAN side (XDP in raxedge and the UPF hides packets from
+# captures in their own namespaces), N4 from the SMF, plain IP at the edge server.
 capture "cap-ran-$STAMP" packetrusher 'sctp or udp port 2152' "$BASE.ran.pcap"
 capture "cap-n4-$STAMP" open5gs-smf 'udp port 8805' "$BASE.n4.pcap"
+capture "cap-edge-$STAMP" edge "net $(env_value UE_SUBNET)" "$BASE.edge.pcap"
 sleep 2
 
 log "Registering the UE (PFCP Session Establishment)"
@@ -86,15 +95,15 @@ UE_ADDR=$(docker exec packetrusher ip -4 -o addr show "$UE_DEV" | awk '{print $4
 log "UE $UE_ADDR on gNB $SOURCE, handover target gNB $TARGET"
 
 IPERF_PORT=5299   # one-off server, apart from any interactive one on 5201
-docker exec -d dn iperf3 -s -1 -p "$IPERF_PORT"
+docker exec -d "$DEST" iperf3 -s -1 -p "$IPERF_PORT"
 sleep 1
 
 DIRECTION=uplink; IPERF_ARGS=()
 if [[ "$REVERSE" == 1 ]]; then DIRECTION=downlink; IPERF_ARGS=(-R); fi
 if [[ "$PROTOCOL" == udp ]]; then IPERF_ARGS+=(-u); fi
-log "iperf3 $PROTOCOL in $DIRECTION at $BITRATE for ${DURATION}s, $TYPE handover at ${HANDOVER_AT}s"
+log "iperf3 $PROTOCOL to $DEST ($DEST_ADDR) in $DIRECTION at $BITRATE for ${DURATION}s, $TYPE handover at ${HANDOVER_AT}s"
 docker exec packetrusher ip vrf exec "$VRF" \
-  iperf3 -c "$DN_ADDR" -p "$IPERF_PORT"  -t "$DURATION" -b "$BITRATE" -i 1 --forceflush "${IPERF_ARGS[@]}" \
+  iperf3 -c "$DEST_ADDR" -p "$IPERF_PORT"  -t "$DURATION" -b "$BITRATE" -i 1 --forceflush "${IPERF_ARGS[@]}" \
   > "$BASE.iperf3.log" 2>&1 &
 IPERF_PID=$!
 
@@ -113,9 +122,9 @@ CAPTURES=()
 
 docker run --rm -v "$OUT:/out" --user "$(id -u):$(id -g)" "$CAPTURE_IMAGE" \
   mergecap -w "/out/$(basename "$BASE").pcap" \
-  "/out/$(basename "$BASE").ran.pcap" "/out/$(basename "$BASE").n4.pcap"
+  "/out/$(basename "$BASE")".{ran,n4,edge}.pcap
 docker run --rm -v "$OUT:/out" "$CAPTURE_IMAGE" \
-  rm -f "/out/$(basename "$BASE").ran.pcap" "/out/$(basename "$BASE").n4.pcap"
+  rm -f "/out/$(basename "$BASE")".{ran,n4,edge}.pcap
 
 log "Restoring the UE for interactive use"
 control --ue 1 --action register >/dev/null || true

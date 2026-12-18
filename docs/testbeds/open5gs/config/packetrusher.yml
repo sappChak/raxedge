@@ -12,7 +12,7 @@ gnodeb:
     tac: "000001"
     gnbidlength: 24
     cellid: 0
-    gnbid: "000002"       # distinct from the UERANSIM gNB
+    gnbid: "000002"
   slicesupportlist:
     sst: "01"
     sd: ""                # no SD, like the rest of the testbed
