@@ -114,14 +114,17 @@ pub fn decapsulate_gtpu(ctx: &XdpContext, inner_offset: usize) -> Result<AdjustR
         return Err(());
     }
 
+    // Keep the outer Ethernet header: when the FIB lookup cannot forward the packet (e.g. no
+    // neighbour entry yet), it goes to the kernel, which needs a valid Ethernet frame addressed to it.
+    let oeth: EthHdr = unsafe { core::ptr::read_unaligned(ptr_at::<EthHdr>(ctx, 0)?) };
+
     if unsafe { bpf_xdp_adjust_head(ctx.ctx, encap_size as i32) } != 0 {
         return Err(());
     }
 
     let neth: *mut EthHdr = ptr_at_mut(ctx, 0)?;
     unsafe {
-        // no point in copying the old eth header, fib lookup will overwrite it anyways
-        core::ptr::write_bytes(neth as *mut EthHdr, 0, 1);
+        core::ptr::write_unaligned(neth, oeth);
     }
 
     // The outer header was IPv4 and only IPv4 inner packets are offloaded, so the

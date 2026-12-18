@@ -1,6 +1,7 @@
 //! Dataplane tests: the real eBPF object, run with BPF_PROG_TEST_RUN in a throwaway network
 //! namespace that mirrors the testbed. Needs root (cargo's runner is `sudo -E`), and
 //! APP_ENV is not used: the namespace is set up here.
+#![allow(dead_code)]
 
 mod topology;
 
@@ -26,6 +27,7 @@ use xdp_action_codes as xdp_action;
 /// XDP action codes (include/uapi/linux/bpf.h).
 mod xdp_action_codes {
     pub const XDP_PASS: u32 = 2;
+    pub const XDP_TX: u32 = 3;
     pub const XDP_REDIRECT: u32 = 4;
 }
 
@@ -38,15 +40,17 @@ fn fmt_mac(mac: [u8; 6]) -> String {
     mac.map(|b| format!("{b:02x}")).join(":")
 }
 
-fn add_iface(
+fn add_iface_with_neighbours(
     name: &str,
     mac: [u8; 6],
-    cidr: &str,
+    cidrs: &[&str],
     neighbours: &[(std::net::Ipv4Addr, [u8; 6])],
 ) -> u32 {
     ip(&["link", "add", name, "type", "dummy"]);
     ip(&["link", "set", name, "address", &fmt_mac(mac)]);
-    ip(&["addr", "add", cidr, "dev", name]);
+    for cidr in cidrs {
+        ip(&["addr", "add", cidr, "dev", name]);
+    }
     ip(&["link", "set", name, "up"]);
     for (addr, mac) in neighbours {
         ip(&[
@@ -76,21 +80,43 @@ fn prepare_netns() -> Setup {
     // bpf_fib_lookup refuses to route for an interface that does not forward
     std::fs::write("/proc/sys/net/ipv4/conf/all/forwarding", "1").unwrap();
 
-    let ran_ifindex = add_iface(
+    let ran_ifindex = add_iface_with_neighbours(
         RAN_IFACE,
         RAXEDGE_RAN_MAC,
-        &format!("{RAXEDGE_RAN_IP}/24"),
+        &[&format!("{RAXEDGE_RAN_IP}/24")],
         &[(GNB_IP, GNB_MAC)],
     );
-    let edge_ifindex = add_iface(
+    let edge_ifindex = add_iface_with_neighbours(
         EDGE_IFACE,
         RAXEDGE_EDGE_MAC,
-        &format!("{RAXEDGE_EDGE_IP}/24"),
+        &[&format!("{RAXEDGE_EDGE_IP}/24")],
         &[(EDGE_SRV_IP, EDGE_SRV_MAC)],
     );
     Setup {
         ran_ifindex,
         edge_ifindex,
+        _netns: netns,
+    }
+}
+
+fn prepare_netns_single() -> Setup {
+    let netns = NetNsGuard::new().unwrap();
+    // bpf_fib_lookup refuses to route for an interface that does not forward
+    std::fs::write("/proc/sys/net/ipv4/conf/all/forwarding", "1").unwrap();
+
+    let ifindex = add_iface_with_neighbours(
+        RAN_IFACE,
+        RAXEDGE_RAN_MAC,
+        &[
+            &format!("{RAXEDGE_RAN_IP}/24"),
+            &format!("{RAXEDGE_EDGE_IP}/24"),
+        ],
+        &[(GNB_IP, GNB_MAC), (EDGE_SRV_IP, EDGE_SRV_MAC)],
+    );
+
+    Setup {
+        ran_ifindex: ifindex,
+        edge_ifindex: ifindex,
         _netns: netns,
     }
 }
@@ -234,6 +260,25 @@ async fn uplink_to_edge_is_decapsulated_and_redirected() {
     assert_eq!(&out[Ethernet2Header::LEN..], &inner[..]);
 
     assert_eq!(h.maps.learned_ue_ip(key), Some(UE_IP));
+}
+
+#[tokio::test]
+async fn uplink_to_unresolved_edge_host_is_decapsulated_and_passed() {
+    let mut h = Harness::new();
+    h.install_session();
+
+    // In the edge subnet, but with no neighbour entry: the kernel has to resolve it, so it
+    // must get a valid frame, still addressed to raxedge.
+    let unresolved = std::net::Ipv4Addr::from(EDGE_SRV_IP.to_bits() + 1);
+    let inner = udp_packet(UE_IP, unresolved, b"to the edge");
+    let (action, out) = h.run_from_ran(&uplink_gpdu(UL_TEID, &inner));
+
+    assert_eq!(action, xdp_action::XDP_PASS);
+    let eth = etherparse::Ethernet2HeaderSlice::from_slice(&out).unwrap();
+    assert_eq!(eth.source(), GNB_MAC);
+    assert_eq!(eth.destination(), RAXEDGE_RAN_MAC);
+    assert_eq!(eth.ether_type(), etherparse::EtherType::IPV4);
+    assert_eq!(&out[Ethernet2Header::LEN..], &inner[..]);
 }
 
 #[tokio::test]
